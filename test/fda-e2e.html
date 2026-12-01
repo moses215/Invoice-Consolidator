@@ -1,0 +1,64 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>body{margin:0}iframe{border:0;display:block}</style></head>
+<body>
+<iframe id="f" src="../index.html" style="width:100%;height:1600px"></iframe>
+<pre id="out">running</pre>
+<pre id="saved"></pre>
+<script>
+// End-to-end FDA check with live calls. Open via the local helper:
+//   http://localhost:8765/test/fda-e2e.html   (FDA API credentials must be set up)
+const out = document.getElementById('out');
+const log = [];
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const until = async (fn, ms = 60000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = fn(); if (v) return v; await wait(250); } return null; };
+document.getElementById('f').addEventListener('load', async () => {
+  const w = document.getElementById('f').contentWindow, d = w.document;
+  w.addEventListener('error', e => log.push('PAGE ERROR ' + e.message));
+  try {
+    const buf = await (await fetch('../sample-invoice-no-hts.xlsx')).arrayBuffer();
+    const dt = new w.DataTransfer(); dt.items.add(new w.File([buf], 'sample-invoice-no-hts.xlsx'));
+    const input = d.getElementById('file'); input.files = dt.files; input.dispatchEvent(new w.Event('change'));
+    await until(() => !d.getElementById('fda-box').hidden && d.querySelectorAll('#fda-table tbody tr').length);
+    await until(() => !/Checking/.test(d.getElementById('fda-conn-status').textContent));
+    log.push('FDA connection: ' + d.getElementById('fda-conn-status').textContent);
+    log.push('FDA panel rows: ' + [...d.querySelectorAll('#fda-table tbody tr')].map(tr => tr.innerText.replace(/\s+/g, ' ').slice(0, 110)).join(' || '));
+    // Find code for the mugs.
+    const rows = [...d.querySelectorAll('#fda-table tbody tr')];
+    const mugRow = rows.find(tr => /mug/i.test(tr.innerText));
+    mugRow.querySelector('[data-fda-find]').click();
+    const radios = await until(() => { const r = d.querySelectorAll('input[name=fdaprod]'); return r.length ? r : null; });
+    const labels = [...d.querySelectorAll('.fda-results label')].map(l => l.innerText.replace(/\s+/g, ' '));
+    log.push('FDA search results (' + labels.length + '): ' + labels.slice(0, 5).join(' | '));
+    const idx = labels.findIndex(t => /cups, mugs/i.test(t));
+    const pick = radios[idx >= 0 ? idx : 0]; pick.checked = true; pick.dispatchEvent(new w.Event('change'));
+    await until(() => d.getElementById('fda-sub'));
+    const subSel = d.getElementById('fda-sub'), picSel = d.getElementById('fda-pic');
+    log.push('subclasses: ' + [...subSel.options].map(o => o.text).slice(0, 6).join(' | '));
+    log.push('PICs: ' + [...picSel.options].map(o => o.text).slice(0, 8).join(' | '));
+    // Adult tableware (I), ceramic (E), if offered.
+    const setSel = (sel, code) => { const o = [...sel.options].find(x => x.value === code); if (o) { sel.value = code; sel.dispatchEvent(new w.Event('change')); } };
+    setSel(subSel, 'I'); await wait(200); setSel(d.getElementById('fda-pic'), 'E'); await wait(200);
+    log.push('built: ' + d.querySelector('.fda-builder').innerText.match(/Code:[^\n]*/)[0]);
+    d.getElementById('fda-use').click();
+    await until(() => /valid/.test(d.getElementById('fda-table').innerText));
+    await wait(1500);
+    log.push('after use: ' + [...d.querySelectorAll('#fda-table tbody tr')].map(tr => tr.innerText.replace(/\s+/g, ' ').slice(0, 120)).join(' || '));
+    // Confirm classifications and consolidate.
+    const conf = d.getElementById('class-confirm');
+    if (!d.getElementById('class-confirm-wrap').hidden) { conf.checked = true; conf.dispatchEvent(new w.Event('change')); await wait(300); }
+    let saved = null; w.URL.createObjectURL = b => { saved = b; return 'blob:x'; };
+    log.push('headline: ' + d.getElementById('stats').innerText.replace(/\n/g, ' '));
+    d.getElementById('run').click();
+    await until(() => !/Working/.test(d.getElementById('run-status').innerText) && d.getElementById('run-status').innerText);
+    log.push('status: ' + d.getElementById('run-status').innerText);
+    log.push('verify: ' + d.getElementById('verify').innerText.replace(/\n/g, ' / '));
+    if (saved) {
+      const u = new Uint8Array(await saved.arrayBuffer()); let s = '';
+      for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
+      document.getElementById('saved').textContent = btoa(s);
+    }
+  } catch (e) { log.push('ERROR ' + e.stack); }
+  out.textContent = log.join('\n');
+});
+</script>
+</body></html>

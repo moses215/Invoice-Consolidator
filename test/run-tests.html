@@ -1,0 +1,411 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>tests</title></head>
+<body>
+<pre id="out">running</pre>
+<script>
+  // Surface load errors and stray rejections instead of hanging at "running".
+  window.addEventListener('error', e => { document.getElementById('out').textContent += '\nERROR ' + e.message + ' @ ' + (e.filename || '').split('/').pop() + ':' + e.lineno; });
+  window.addEventListener('unhandledrejection', e => { document.getElementById('out').textContent += '\nREJECTION ' + (e.reason && e.reason.stack || e.reason); });
+</script>
+<pre id="sample"></pre>
+<pre id="sample-hs"></pre>
+<pre id="sample-pl"></pre>
+<pre id="sample-nohts"></pre>
+<script src="../vendor/exceljs.min.js"></script>
+<script src="../consolidate.js"></script>
+<script src="../vendor/hts-data.js"></script>
+<script src="../classify.js"></script>
+<script src="../packinglist.js"></script>
+<script src="../fda.js"></script>
+<script>
+(async function () {
+  const IC = window.InvoiceConsolidator;
+  const results = [];
+  const eq = (name, got, exp) => {
+    const ok = JSON.stringify(got) === JSON.stringify(exp);
+    results.push((ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : `\n     got ${JSON.stringify(got)}\n     exp ${JSON.stringify(exp)}`));
+  };
+  try {
+    // --- unit: formula shifting (delete rows 12..13)
+    const sf = (f, ctx = 'Invoice') => IC._internal.shiftFormula(f, 'Invoice', ctx, 12, 2);
+    eq('sum range shrinks', sf('SUM(H11:H20)'), 'SUM(H11:H18)');
+    eq('ref below shifts', sf('K25*2'), 'K23*2');
+    eq('ref above stays', sf('$A$5+B11'), '$A$5+B11');
+    eq('deleted ref', sf('H12'), '#REF!');
+    eq('range start in deleted', sf('SUM(A12:A20)'), 'SUM(A12:A18)');
+    eq('other sheet untouched', sf('Other!A20+A20'), 'Other!A20+A18');
+    eq('qualified from other sheet', sf("'Invoice'!K30", 'Summary'), "'Invoice'!K28");
+    eq('strings untouched', sf('"A20"&A20'), '"A20"&A18');
+    eq('function names untouched', sf('LOG10(A20)+ATAN2(1,2)'), 'LOG10(A18)+ATAN2(1,2)');
+    eq('hts number pad', IC._internal.normalizeHts({ value: 101210010 }).digits, '0101210010');
+
+    // --- build a sample invoice
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Invoice');
+    ws.columns = [6, 30, 10, 15, 12, 14, 18, 8, 7, 12, 14, 12].map(w => ({ width: w }));
+    ws.mergeCells('A1:L1');
+    ws.getCell('A1').value = 'COMMERCIAL INVOICE';
+    ws.getCell('A1').font = { bold: true, size: 16 };
+    ws.getCell('A1').alignment = { horizontal: 'center' };
+    ws.getCell('A3').value = 'Seller: Example Exports Ltd, Shanghai';
+    ws.getCell('A4').value = 'Buyer: Example Imports Inc, Los Angeles';
+    ws.getCell('H3').value = 'Invoice No: INV-2026-0042';
+    ws.getCell('H4').value = 'Currency: USD';
+    ws.getCell('H5').value = 'Terms: FOB Shanghai';
+    const headers = ['No.', 'Description of Goods', 'Part No', 'HTS Code', 'Country of Origin', 'FDA Product Code', 'Manufacturer', 'Qty', 'UOM', 'Unit Price (USD)', 'Amount (USD)', 'Net Weight (KG)'];
+    const hr = ws.getRow(9);
+    headers.forEach((h, i) => {
+      const c = hr.getCell(i + 1);
+      c.value = h; c.font = { bold: true };
+      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDDEBF7' } };
+      c.border = { bottom: { style: 'thin' } };
+    });
+    const lines = [
+      ['Cotton T-shirt, men', 'P-100', '6109.10.0012', 'China', '', 'ABC Garments Co', 100, 'PCS', 2.5, 20],
+      ['Cotton T-shirt, women', 'P-101', '6109.10.0012', 'China', '', 'ABC Garments Co', 200, 'PCS', 2.75, 38],
+      ['Polyester jacket', 'P-200', '6201.40.3010', 'China', '', 'ABC Garments Co', 50, 'PCS', 12, 30],
+      ['Cotton T-shirt, kids', 'P-102', '6109.10.0012', 'Vietnam', '', 'ABC Garments Co', 150, 'PCS', 1.8, 15],
+      ['Cotton T-shirt, men XL', 'P-103', 6109100012, 'China', '', 'ABC Garments Co', 80, 'PCS', 2.6, 16],
+      ['Ceramic mug 300ml', 'M-1', '6912.00.4810', 'China', '37BHT99', 'XYZ Ceramics', 500, 'PCS', 0.8, 200],
+      ['Ceramic mug 450ml', 'M-2', '6912.00.4810', 'China', '37BHT99', 'XYZ Ceramics', 300, 'PCS', 1.0, 150],
+      ['Ceramic mug gift set', 'M-3', '6912.00.4810', 'China', '37BHT99', 'XYZ Ceramics', 100, 'SET', 3.0, 80],
+      ['Polyester jacket, hooded', 'P-201', '6201.40.3010', 'China', '', 'ABC Garments Co', 40, 'PCS', 14, 28],
+      ['Socks', 'S-1', '6115.95', 'China', '', 'ABC Garments Co', 1000, 'PRS', 0.3, 40],
+    ];
+    lines.forEach((l, i) => {
+      const r = 10 + i;
+      const row = ws.getRow(r);
+      row.getCell(1).value = i + 1;
+      l.forEach((v, j) => {
+        if (j === 9) return;
+        row.getCell(j + 2).value = v;
+      });
+      row.getCell(11).value = { formula: `H${r}*J${r}`, result: l[6] * l[8] };
+      row.getCell(12).value = l[9];
+      row.getCell(10).numFmt = '#,##0.00';
+      row.getCell(11).numFmt = '#,##0.00';
+      for (let c = 1; c <= 12; c++) row.getCell(c).border = { bottom: { style: 'hair' } };
+    });
+    const tot = ws.getRow(20);
+    tot.getCell(2).value = 'TOTAL';
+    tot.getCell(2).font = { bold: true };
+    const sumQ = lines.reduce((s, l) => s + l[6], 0);
+    const sumA = lines.reduce((s, l) => s + l[6] * l[8], 0);
+    const sumW = lines.reduce((s, l) => s + l[9], 0);
+    tot.getCell(8).value = { formula: 'SUM(H10:H19)', result: sumQ };
+    tot.getCell(11).value = { formula: 'SUM(K10:K19)', result: sumA };
+    tot.getCell(12).value = { formula: 'SUM(L10:L19)', result: sumW };
+    ws.getCell('A22').value = 'Declaration: We certify that this invoice is true and correct.';
+    ws.mergeCells('H24:L24');
+    ws.getCell('H24').value = 'Authorized signature';
+    ws.getCell('H24').alignment = { horizontal: 'center' };
+    ws.pageSetup.printArea = 'A1:L25';
+    const sum = wb.addWorksheet('Summary');
+    sum.getCell('A1').value = 'Invoice total';
+    sum.getCell('B1').value = { formula: 'Invoice!K20', result: sumA };
+
+    const sampleBuf = await wb.xlsx.writeBuffer();
+    document.getElementById('sample').textContent = arrToB64(new Uint8Array(sampleBuf));
+
+    // --- load back, detect and consolidate as the app does
+    const wb2 = new ExcelJS.Workbook();
+    await wb2.xlsx.load(sampleBuf);
+    const s2 = wb2.getWorksheet('Invoice');
+    const headerRow = IC.detectHeaderRow(s2);
+    eq('header row detected', headerRow, 9);
+    const cols = IC.describeColumns(s2, headerRow);
+    eq('roles proposed', cols.map(c => c.letter + ':' + c.role),
+      ['A:lineNo', 'B:description', 'C:combine', 'D:hts', 'E:origin', 'F:fda', 'G:manufacturer', 'H:qty', 'I:uom', 'J:unitPrice', 'K:amount', 'L:sum']);
+    const cfg = { headerRow, columns: cols.map(c => ({ col: c.col, header: c.header, role: c.role })), strict: { fda: true, manufacturer: true, uom: true }, singleOrigin: false };
+    const a = IC.analyze(s2, cfg);
+    eq('lines found', a.lines.length, 9);
+    eq('groups', a.groups.map(g => g.lines.map(l => l.row)), [[10, 11, 14], [12, 18], [13], [15, 16], [17]]);
+    eq('skipped short hts', a.skipped.map(s => s.row), [19]);
+
+    const rep = IC.consolidate(wb2, s2, cfg);
+    eq('rows removed', rep.rowsRemoved, 4);
+    const out = await wb2.xlsx.writeBuffer();
+
+    // --- verify output file
+    const wb3 = new ExcelJS.Workbook();
+    await wb3.xlsx.load(out);
+    const s3 = wb3.getWorksheet('Invoice');
+    const val = a => { const v = s3.getCell(a).value; return v && typeof v === 'object' && 'formula' in v ? v.formula : v; };
+    eq('title kept', val('A1'), 'COMMERCIAL INVOICE');
+    eq('title merge kept', s3.getCell('L1').isMerged, true);
+    eq('header kept', val('D9'), 'HTS Code');
+    eq('line numbers', [10, 11, 12, 13, 14, 15].map(r => val('A' + r)), [1, 2, 3, 4, 5, 6]);
+    eq('hts column', [10, 11, 12, 13, 14, 15].map(r => val('D' + r)), ['6109.10.0012', '6201.40.3010', '6109.10.0012', '6912.00.4810', '6912.00.4810', '6115.95']);
+    eq('origins', [10, 11, 12, 13, 14, 15].map(r => val('E' + r)), ['China', 'China', 'Vietnam', 'China', 'China', 'China']);
+    eq('descriptions combined', val('B10'), 'Cotton T-shirt, men; Cotton T-shirt, women; Cotton T-shirt, men XL');
+    eq('part numbers combined', val('C11'), 'P-200; P-201');
+    eq('qty summed', [10, 11, 12, 13, 14, 15].map(r => val('H' + r)), [380, 90, 150, 800, 100, 1000]);
+    eq('amount t-shirt', s3.getCell('K10').value, 2.5 * 100 + 2.75 * 200 + 2.6 * 80);
+    eq('unit price recomputed', s3.getCell('J10').value, Math.round((250 + 550 + 208) / 380 * 1e6) / 1e6);
+    eq('unchanged line keeps formula', val('K12'), 'H12*J12');
+    eq('weight summed', val('L13'), 350);
+    eq('uom kept', [val('I13'), val('I14')], ['PCS', 'SET']);
+    eq('total row moved', val('B16'), 'TOTAL');
+    eq('total formulas shrink', [val('H16'), val('K16'), val('L16')], ['SUM(H10:H15)', 'SUM(K10:K15)', 'SUM(L10:L15)']);
+    eq('footer moved', val('A18'), 'Declaration: We certify that this invoice is true and correct.');
+    eq('signature merge moved', [val('H20'), s3.getCell('L20').isMerged, s3.getCell('L24').isMerged], ['Authorized signature', true, false]);
+    eq('old rows cleared', [val('B20'), val('A22'), val('H24')], [null, null, null]);
+    eq('header styles kept', s3.getCell('D9').fill.fgColor.argb, 'FFDDEBF7');
+    eq('line styles kept', s3.getCell('K15').numFmt, '#,##0.00');
+    eq('other sheet formula', wb3.getWorksheet('Summary').getCell('B1').value.formula, 'Invoice!K16');
+    eq('print area', s3.pageSetup.printArea, 'A1:L21');
+    eq('seller kept', val('A3'), 'Seller: Example Exports Ltd, Shanghai');
+
+    const after = IC.analyze(s3, cfg);
+    eq('totals reconcile', [after.totals[''].qty, after.totals[''].amount], [a.totals[''].qty, a.totals[''].amount]);
+    eq('no duplicate keys left', after.groups.length, after.lines.length);
+
+    // relaxed UOM: mugs PCS+SET combine
+    const wb4 = new ExcelJS.Workbook(); await wb4.xlsx.load(sampleBuf);
+    const s4 = wb4.getWorksheet('Invoice');
+    const cfg4 = Object.assign({}, cfg, { strict: { fda: true, manufacturer: true, uom: false } });
+    const rep4 = IC.consolidate(wb4, s4, cfg4);
+    eq('relaxed uom removes 5', rep4.rowsRemoved, 5);
+    eq('relaxed uom lists both', s4.getCell('I13').value, 'PCS; SET');
+
+    // no origin column -> blocked unless confirmed
+    const cfg5 = Object.assign({}, cfg, { columns: cfg.columns.map(c => c.role === 'origin' ? Object.assign({}, c, { role: 'combine' }) : c) });
+    eq('origin required', IC.analyze(s2, cfg5).errors.length, 1);
+
+    // ---------------- HS-code invoice: classify, then consolidate
+    const HC = window.HtsClassifier;
+    await HC.load();
+    eq('hts index size', HC.index.codes.size > 18000, true);
+    eq('known code exists', HC.exists('6109100012'), true);
+    eq('unknown code', HC.exists('6109109999'), false);
+    const lap = HC.suggest('847130', 'Laptop computer 14 inch');
+    eq('single candidate auto', [lap.confidence, lap.pick], ['only', '8471300100']);
+    const tee = HC.suggest('610910', "Men's T-shirt, 100% cotton, knitted");
+    eq('t-shirt candidates under 610910', tee.ranked.every(r => r.entry.code.startsWith('610910')) && tee.ranked.length > 5, true);
+    eq('t-shirt suggestion is a men\'s line', /men/i.test(HC.get(tee.pick).path.join(' ')) && !/women/i.test(HC.get(tee.pick).leaf), true);
+    const eightForeign = HC.candidates('61091090');
+    eq('foreign 8-digit falls back to 6', eightForeign.list.length > 5 && !!eightForeign.note, true);
+
+    const wbH = new ExcelJS.Workbook();
+    const sh = wbH.addWorksheet('Commercial Invoice');
+    ws_columns(sh);
+    sh.getCell('A1').value = 'COMMERCIAL INVOICE';
+    sh.getCell('A1').font = { bold: true, size: 16 };
+    sh.getCell('A2').value = 'Invoice No: INV-2026-0107   Currency: USD';
+    const hh = ['S.No', 'Description', 'HS Code', 'Origin', 'Qty', 'Unit', 'Unit Price', 'Total Amount'];
+    hh.forEach((h, i) => { const c = sh.getRow(4).getCell(i + 1); c.value = h; c.font = { bold: true }; });
+    const hl = [
+      ["Men's T-shirt, 100% cotton, knitted", '6109.10', 'China', 200, 'PCS', 2.5],
+      ['Laptop computer 14 inch', '847130', 'China', 10, 'PCS', 320],
+      ["Men's T-shirt, 100% cotton, knitted, XL", '610910', 'China', 120, 'PCS', 2.7],
+      ['Laptop computer 15.6 inch', '8471.30', 'China', 5, 'PCS', 380],
+      ['Notebook PC 13 inch', '8471300100', 'China', 4, 'PCS', 300],
+    ];
+    hl.forEach((l, i) => {
+      const r = sh.getRow(5 + i);
+      r.getCell(1).value = i + 1;
+      l.forEach((v, j) => { r.getCell(j + 2).value = v; });
+      r.getCell(8).value = { formula: `E${5 + i}*G${5 + i}`, result: l[3] * l[5] };
+    });
+    sh.getCell('B11').value = 'TOTAL';
+    sh.getCell('H11').value = { formula: 'SUM(H5:H9)', result: hl.reduce((s, l) => s + l[3] * l[5], 0) };
+    const hsBuf = await wbH.xlsx.writeBuffer();
+    document.getElementById('sample-hs').textContent = arrToB64(new Uint8Array(hsBuf));
+
+    const wbH2 = new ExcelJS.Workbook(); await wbH2.xlsx.load(hsBuf);
+    const sh2 = wbH2.getWorksheet('Commercial Invoice');
+    const hr2 = IC.detectHeaderRow(sh2);
+    eq('hs header row', hr2, 4);
+    const colsH = IC.describeColumns(sh2, hr2);
+    eq('hs column mapped', colsH.find(c => c.role === 'hts').letter, 'C');
+    const cfgH = { headerRow: hr2, columns: colsH.map(c => ({ col: c.col, header: c.header, role: c.role })), strict: { fda: true, manufacturer: true, uom: true }, singleOrigin: false, htsExists: HC.exists };
+    const aH0 = IC.analyze(sh2, cfgH);
+    eq('unclassified rows', aH0.unclassified.map(u => u.row), [5, 6, 7, 8]);
+    eq('10-digit line used directly', aH0.lines.map(l => l.row), [9]);
+    const overrides = {};
+    for (const u of aH0.unclassified) overrides[u.row] = HC.suggest(u.code, '').pick || HC.suggest(u.code, 'cotton men').pick;
+    overrides[5] = '6109100012'; overrides[7] = '6109100012';
+    cfgH.htsOverrides = overrides;
+    const aH = IC.analyze(sh2, cfgH);
+    eq('classified groups', aH.groups.map(g => g.lines.map(l => l.row)), [[5, 7], [6, 8, 9]]);
+    const repH = IC.consolidate(wbH2, sh2, cfgH);
+    eq('hs rows removed', repH.rowsRemoved, 3);
+    const outH = new ExcelJS.Workbook(); await outH.xlsx.load(await wbH2.xlsx.writeBuffer());
+    const so = outH.getWorksheet('Commercial Invoice');
+    const v = a => { const x = so.getCell(a).value; return x && typeof x === 'object' && 'formula' in x ? x.formula : x; };
+    eq('hts written into HS cells', [v('C5'), v('C6')], ['6109.10.0012', '8471.30.0100']);
+    eq('hs qty summed', [v('E5'), v('E6')], [320, 19]);
+    eq('hs total formula', v('H8'), 'SUM(H5:H6)');
+    eq('hs header untouched', v('C4'), 'HS Code');
+
+    // ---------------- Packing list → net / gross weight columns
+    const PLm = window.PackingList;
+    const wbP = new ExcelJS.Workbook();
+    const sp = wbP.addWorksheet('Packing List');
+    sp.columns = [6, 34, 12, 10, 16, 18].map(w => ({ width: w }));
+    sp.getCell('A1').value = 'PACKING LIST';
+    sp.getCell('A1').font = { bold: true, size: 16 };
+    sp.getCell('A2').value = 'Invoice No: INV-2026-0042';
+    ['S.NO', 'DESCRIPTION OF GOODS', 'CARTON NO', 'TOTAL QTY', 'NET WEIGHT (KG)', 'GROSS WEIGHT (KG)']
+      .forEach((h, i) => { const c = sp.getRow(5).getCell(i + 1); c.value = h; c.font = { bold: true }; });
+    lines.forEach((l, i) => {
+      const r = sp.getRow(6 + i);
+      r.getCell(1).value = i + 1;
+      r.getCell(2).value = l[0];
+      r.getCell(3).value = String(i + 1);
+      r.getCell(4).value = l[6];
+      r.getCell(5).value = l[9];
+      if (i !== 5 && i !== 6) r.getCell(6).value = l[9] + 2;
+    });
+    // The two mug lines share one carton: one gross weight merged over both rows.
+    sp.mergeCells('F11:F12');
+    sp.getCell('F11').value = 200 + 150 + 3;
+    sp.mergeCells('C11:C12');
+    sp.getCell('C11').value = '6';
+    sp.getCell('A17').value = 'GRAND TOTAL';
+    sp.getCell('E17').value = 617;
+    sp.getCell('F17').value = 636;
+    const plBuf = await wbP.xlsx.writeBuffer();
+    document.getElementById('sample-pl').textContent = arrToB64(new Uint8Array(plBuf));
+
+    const wbP2 = new ExcelJS.Workbook(); await wbP2.xlsx.load(plBuf);
+    eq('packing-list-only file detected', PLm.isPackingListOnly(wbP2), true);
+    eq('invoice file is not packing-list-only', PLm.isPackingListOnly(wb2), false);
+    const pl = PLm.read(PLm.findSheet(wbP2, null));
+    eq('pl header + unit', [pl.headerRow, pl.unit, pl.lines.length], [5, 'KG', 10]);
+    eq('pl sums match grand total', [pl.sum.net, pl.sum.gross, pl.totals.net, pl.totals.gross], [617, 636, 617, 636]);
+    eq('merged box gross split by net', [round3(pl.lines[5].gross), round3(pl.lines[6].gross)], [round3(353 * 200 / 350), round3(353 * 150 / 350)]);
+
+    const wbW = new ExcelJS.Workbook(); await wbW.xlsx.load(sampleBuf);
+    const sw = wbW.getWorksheet('Invoice');
+    const cfgW = Object.assign({}, cfg);
+    const aW = IC.analyze(sw, cfgW);
+    const itemRows = [...aW.lines.map(l => l.row), ...aW.skipped.map(s => s.row)].sort((a, b) => a - b);
+    const m = PLm.match(PLm.invoiceItems(sw, itemRows, cfgW.columns), pl);
+    eq('matched in order', [m.method, Object.keys(m.weights).length, m.missingCi.length, m.unmatchedPl.length], ['order', 10, 0, 0]);
+    cfgW.weights = m.weights; cfgW.weightUnit = pl.unit;
+    const repW = IC.consolidate(wbW, sw, cfgW);
+    eq('weight report', [repW.weightReport.netCol, repW.weightReport.grossCol, repW.weightReport.totalRow, repW.weightReport.net, round3(repW.weightReport.gross)], ['M', 'N', 16, 617, 636]);
+    const outW = new ExcelJS.Workbook(); await outW.xlsx.load(await wbW.xlsx.writeBuffer());
+    const sW = outW.getWorksheet('Invoice');
+    const w = a => { const x = sW.getCell(a).value; return x && typeof x === 'object' && 'formula' in x ? x.formula : (typeof x === 'number' ? round3(x) : x); };
+    eq('weight headers', [w('M9'), w('N9')], ['NET WEIGHT (KG)', 'GROSS WEIGHT (KG)']);
+    eq('header style copied', sW.getCell('M9').fill.fgColor.argb, 'FFDDEBF7');
+    eq('combined t-shirt weights', [w('M10'), w('N10')], [74, 80]);
+    eq('combined mug weights (shared carton)', [w('M13'), w('N13')], [350, 353]);
+    eq('weight totals are formulas', [w('M16'), w('N16')], ['SUM(M10:M15)', 'SUM(N10:N15)']);
+    eq('print area widened', sW.pageSetup.printArea, 'A1:N21');
+    eq('weight number format', sW.getCell('M10').numFmt, '#,##0.00');
+
+    // ---------------- No HS/HTS code at all: classify from the description
+    const wbN = new ExcelJS.Workbook();
+    const sn = wbN.addWorksheet('Invoice');
+    sn.columns = [6, 34, 16, 8, 12, 14].map(w => ({ width: w }));
+    sn.getCell('A1').value = 'COMMERCIAL INVOICE';
+    sn.getCell('A1').font = { bold: true, size: 16 };
+    sn.getCell('A2').value = 'Invoice No: INV-2026-0099   Currency: USD';
+    ['No.', 'Description of Goods', 'Country of Origin', 'Qty', 'Unit Price', 'Amount']
+      .forEach((h, i) => { const c = sn.getRow(4).getCell(i + 1); c.value = h; c.font = { bold: true }; c.border = { bottom: { style: 'thin' } }; });
+    const nl = [
+      ['Cotton T-shirt, men', 'China', 100, 2.5],
+      ['Ceramic mug 300ml', 'China', 200, 1.2],
+      ['Cotton T-shirt, men, XL', 'China', 50, 2.6],
+      ['Memory foam pillow', 'Vietnam', 20, 9],
+      ['Ceramic mug 450ml', 'China', 100, 1.5],
+      ['Laptop computer 14 inch', 'China', 5, 320],
+    ];
+    nl.forEach((l, i) => {
+      const r = sn.getRow(5 + i);
+      r.getCell(1).value = i + 1; r.getCell(2).value = l[0]; r.getCell(3).value = l[1];
+      r.getCell(4).value = l[2]; r.getCell(5).value = l[3];
+      r.getCell(6).value = { formula: `D${5 + i}*E${5 + i}`, result: l[2] * l[3] };
+    });
+    sn.getCell('B12').value = 'TOTAL';
+    sn.getCell('F12').value = { formula: 'SUM(F5:F10)', result: nl.reduce((s, l) => s + l[2] * l[3], 0) };
+    const noHtsBuf = await wbN.xlsx.writeBuffer();
+    document.getElementById('sample-nohts').textContent = arrToB64(new Uint8Array(noHtsBuf));
+
+    const wbN2 = new ExcelJS.Workbook(); await wbN2.xlsx.load(noHtsBuf);
+    const sn2 = wbN2.getWorksheet('Invoice');
+    eq('no-hts header row found', IC.detectHeaderRow(sn2), 4);
+    const colsN = IC.describeColumns(sn2, 4);
+    eq('no-hts roles', colsN.map(c => c.letter + ':' + c.role), ['A:lineNo', 'B:description', 'C:origin', 'D:qty', 'E:unitPrice', 'F:amount']);
+    const cfgN = { headerRow: 4, columns: colsN.map(c => ({ col: c.col, header: c.header, role: c.role })), strict: { fda: true, manufacturer: true, uom: true }, singleOrigin: false };
+    const aN0 = IC.analyze(sn2, cfgN);
+    eq('no-hts: all lines need classifying', [aN0.errors.length, aN0.unclassified.map(u => u.row), aN0.unclassified.every(u => u.code === '')], [0, [5, 6, 7, 8, 9, 10], true]);
+    const picksN = {};
+    for (const u of aN0.unclassified) picksN[u.row] = HC.searchByText(IC._internal.cellText(sn2.getCell('B' + u.row))).pick;
+    eq('text search: t-shirt → 6109', picksN[5].slice(0, 4), '6109');
+    eq('text search: mug → 6912', picksN[6].slice(0, 4), '6912');
+    eq('text search: pillow → 9404', picksN[8].slice(0, 4), '9404');
+    eq('text search: laptop → 8471', picksN[10].slice(0, 4), '8471');
+    cfgN.htsOverrides = picksN;
+    const aN = IC.analyze(sn2, cfgN);
+    eq('no-hts groups', aN.groups.map(g => g.lines.map(l => l.row)), [[5, 7], [6, 9], [8], [10]]);
+    const repN = IC.consolidate(wbN2, sn2, cfgN);
+    eq('no-hts consolidated', [repN.rowsRemoved, repN.linesAfter, repN.htsReport.col], [2, 4, 'G']);
+    const outN = new ExcelJS.Workbook(); await outN.xlsx.load(await wbN2.xlsx.writeBuffer());
+    const so2 = outN.getWorksheet('Invoice');
+    const vn = a => { const x = so2.getCell(a).value; return x && typeof x === 'object' && 'formula' in x ? x.formula : x; };
+    eq('HTS CODE column added', [vn('G4'), vn('G5'), vn('G6')], ['HTS CODE', IC.formatHts(picksN[5]), IC.formatHts(picksN[6])]);
+    eq('HTS column styled like header', so2.getCell('G4').font.bold, true);
+    eq('no-hts qty summed', [vn('D5'), vn('D6')], [150, 300]);
+    eq('no-hts total row', vn('F10'), 'SUM(F5:F8)');
+    const cfgAfterN = Object.assign({}, cfgN, { htsOverrides: {}, columns: cfgN.columns.concat([{ col: 7, header: 'HTS CODE', role: 'hts' }]) });
+    const aftN = IC.analyze(so2, cfgAfterN);
+    eq('no-hts re-read reconciles', [aftN.lines.length, aftN.groups.length, aftN.totals[''].amount], [4, 4, aN.totals[''].amount]);
+
+    // ---------------- FDA product codes chosen in the tool
+    const FD = window.FdaPcb;
+    eq('fda hint: ceramic tableware', !!FD.fdaHint('6912004400'), true);
+    eq('fda hint: cosmetics', !!FD.fdaHint('3304995000'), true);
+    eq('fda hint: laptop is not', FD.fdaHint('8471300100'), '');
+    // No FDA column: same codes combine, different codes stay apart, a column is added.
+    const runFda = async (codes) => {
+      const w = new ExcelJS.Workbook(); await w.xlsx.load(noHtsBuf);
+      const s = w.getWorksheet('Invoice');
+      const c = Object.assign({}, cfgN, { htsOverrides: picksN, fdaCodes: codes });
+      const a = IC.analyze(s, c);
+      const rep = IC.consolidate(w, s, c);
+      const o = new ExcelJS.Workbook(); await o.xlsx.load(await w.xlsx.writeBuffer());
+      return { a, rep, s: o.getWorksheet('Invoice') };
+    };
+    const same = await runFda({ 6: '52AIE26', 9: '52AIE26' });
+    eq('same FDA code: mugs still combine', same.a.groups.map(g => g.lines.map(l => l.row)), [[5, 7], [6, 9], [8], [10]]);
+    eq('FDA PRODUCT CODE column after HTS CODE', [same.rep.htsReport.col, same.rep.fdaReport.col, same.s.getCell('H4').value, same.s.getCell('H6').value], ['G', 'H', 'FDA PRODUCT CODE', '52AIE26']);
+    const diff = await runFda({ 6: '52AIE26', 9: '52AKE26' });
+    eq('different FDA codes: mugs kept apart', diff.a.groups.map(g => g.lines.map(l => l.row)), [[5, 7], [6], [8], [9], [10]]);
+    const relaxed = Object.assign({}, cfgN, { htsOverrides: picksN, fdaCodes: { 6: '52AIE26', 9: '52AKE26' }, strict: { fda: false, manufacturer: true, uom: true } });
+    eq('FDA rule switched off: they combine', IC.analyze(sn2, relaxed).groups.length, 4);
+    // Invoice with an FDA column: the code is written into it.
+    const wbF = new ExcelJS.Workbook(); await wbF.xlsx.load(sampleBuf);
+    const sFda = wbF.getWorksheet('Invoice');
+    IC.consolidate(wbF, sFda, Object.assign({}, cfg, { fdaCodes: { 10: '50AYY99', 11: '50AYY99', 14: '50AYY99' } }));
+    eq('FDA code written into the invoice column', sFda.getCell('F10').value, '50AYY99');
+
+    // ---------------- HTS column present, but one code cell blank
+    const wbB = new ExcelJS.Workbook(); await wbB.xlsx.load(sampleBuf);
+    const sb = wbB.getWorksheet('Invoice');
+    sb.getCell('D13').value = null;   // "Cotton T-shirt, kids" loses its code
+    const aB = IC.analyze(sb, cfg);
+    eq('blank code row → classify from description', aB.unclassified.filter(u => u.code === '').map(u => u.row), [13]);
+    const cfgB = Object.assign({}, cfg, { htsOverrides: { 13: '6109100045', 19: '6115959000' } });
+    IC.consolidate(wbB, sb, cfgB);
+    eq('blank code cell filled in', sb.getCell('D12').value, '6109.10.0045');
+  } catch (e) {
+    results.push('ERROR ' + (e.stack || e));
+  }
+  document.getElementById('out').textContent = results.join('\n') + `\n\n${results.filter(r => r.startsWith('PASS')).length}/${results.length} passed`;
+
+  function round3(n) { return Math.round(n * 1000) / 1000; }
+  function ws_columns(sheet) {
+    sheet.columns = [6, 40, 14, 10, 8, 7, 11, 14].map(w => ({ width: w }));
+  }
+  function arrToB64(u8) {
+    let s = '';
+    for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+    return btoa(s);
+  }
+})();
+</script>
+</body></html>
