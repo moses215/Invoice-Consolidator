@@ -1,0 +1,14 @@
+# Never commit real invoices, packing lists or credentials.
+*.xlsx
+*.xls
+*.csv
+!sample-*.xlsx
+fda-credentials.json
+*.key
+.env
+
+# Python / OS clutter
+__pycache__/
+*.pyc
+Thumbs.db
+.DS_Store

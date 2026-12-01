@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Invoice Consolidator</title>
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <link rel="stylesheet" href="styles.css?v=9">
+</head>
+<body>
+  <main class="wrap">
+    <header class="title">
+      <h1>Invoice Consolidator</h1>
+      <p class="muted">Combine invoice lines that share the same HTS number, right inside your Excel invoice.<br>
+        Lines with a short HS code, or no code at all, are classified to 10-digit US HTS numbers first.</p>
+    </header>
+
+    <!-- Upload -->
+    <section id="step-upload">
+      <label id="drop" class="drop" tabindex="0">
+        <input type="file" id="file" accept=".xlsx" multiple hidden>
+        <span class="drop-icon" aria-hidden="true">⬆</span>
+        <strong>Drop your invoice here</strong>
+        <span class="muted">Add the packing list too (select both files) to put net and gross weights on the invoice.<br>Excel files (.xlsx)</span>
+      </label>
+      <p id="file-info" class="center small" hidden></p>
+      <p class="center muted small">Your file stays on this computer. Nothing is uploaded.</p>
+    </section>
+
+    <!-- Result -->
+    <section id="step-preview" class="card" hidden>
+      <div class="filebar">
+        <span class="fname" id="fname"></span>
+        <button id="reset" class="link">Choose another file</button>
+      </div>
+
+      <div id="errors" class="callout error" hidden></div>
+
+      <div id="pl-box" class="plbox">
+        <div class="pl-main">
+          <div>
+            <b>Packing list</b>
+            <span id="pl-status" class="muted small">Optional. Add it to put net and gross weight columns on the invoice.</span>
+          </div>
+          <label class="secondary as-button"><input type="file" id="pl-file" accept=".xlsx" hidden><span id="pl-btn-label">Add packing list</span></label>
+        </div>
+        <label class="check" id="pl-add-wrap" hidden><input type="checkbox" id="pl-add" checked>
+          <span>Add <b>Net Weight</b> and <b>Gross Weight</b> columns to the consolidated invoice</span></label>
+        <div id="pl-issues" class="small" hidden></div>
+      </div>
+
+      <div id="origin-note" class="callout ok" hidden></div>
+
+      <div id="origin-confirm" class="callout warn" hidden>
+        <label class="check"><input type="checkbox" id="single-origin">
+          <span>This invoice has no country-of-origin column. Tick to confirm that <b>all lines come from the same country</b>.</span></label>
+      </div>
+
+      <div id="classify" class="classify" hidden>
+        <h3>Classify HS codes</h3>
+        <p class="muted small" id="classify-intro"></p>
+        <div class="table-scroll">
+          <table class="grid" id="classify-table">
+            <thead><tr><th>Row</th><th>Product</th><th>HS code</th><th>US HTS number</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div class="ai-row" id="ai-row">
+          <input type="password" id="api-key" placeholder="Anthropic API key (optional)" autocomplete="off">
+          <button id="ai-btn" class="secondary">Suggest with AI</button>
+          <span id="ai-status" class="muted small"></span>
+        </div>
+        <p class="muted small ai-note">AI suggestions send only the product details and HS codes of these lines to Anthropic. The key is not saved.</p>
+        <label class="check confirm" id="class-confirm-wrap"><input type="checkbox" id="class-confirm">
+          <span>I have checked the HTS numbers above</span></label>
+      </div>
+
+      <div id="fda-box" class="classify" hidden>
+        <h3>FDA product codes</h3>
+        <p class="muted small" id="fda-intro"></p>
+        <div class="table-scroll">
+          <table class="grid" id="fda-table">
+            <thead><tr><th>Product</th><th>HTS</th><th>FDA</th><th>FDA product code</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div id="fda-builder" class="fda-builder" hidden></div>
+      </div>
+
+      <div class="headline" id="stats"></div>
+
+      <div class="actions">
+        <button id="run" class="primary">Download consolidated invoice</button>
+        <span id="run-status" class="muted small"></span>
+      </div>
+      <div id="verify" hidden></div>
+
+      <div id="groups-wrap">
+        <h3>Lines that will be combined</h3>
+        <div class="table-scroll">
+          <table class="grid" id="groups"><thead></thead><tbody></tbody></table>
+        </div>
+      </div>
+
+      <div id="warnings" class="callout warn" hidden></div>
+
+      <details id="settings">
+        <summary>Settings</summary>
+        <div class="settings-body">
+          <h4>FDA Product Code Builder</h4>
+          <p class="muted small" id="fda-conn-status">Checking…</p>
+          <div class="fda-conn" id="fda-conn-form" hidden>
+            <input type="text" id="fda-user" placeholder="FDA API user (Authorization-User)" autocomplete="off">
+            <input type="password" id="fda-key" placeholder="FDA API key (Authorization-Key)" autocomplete="off">
+            <button id="fda-save" class="secondary">Save and test</button>
+          </div>
+          <p class="muted small" id="fda-conn-msg"></p>
+
+          <h4>Combine lines only when they also have the same</h4>
+          <p class="muted small">HTS number (10 digits), country of origin and currency must always match.</p>
+          <div class="toggles">
+            <label class="check"><input type="checkbox" id="strict-fda" checked> FDA product code</label>
+            <label class="check"><input type="checkbox" id="strict-manufacturer" checked> Manufacturer</label>
+            <label class="check"><input type="checkbox" id="strict-uom" checked> Unit of measure</label>
+          </div>
+          <p id="currency-note" class="muted small" hidden></p>
+
+          <h4>Columns</h4>
+          <p class="muted small">Detected automatically. Change one only if it's wrong.</p>
+          <div class="row-inline">
+            <label>Sheet <select id="sheet"></select></label>
+            <label>Header row <input type="number" id="header-row" min="1" step="1"></label>
+          </div>
+          <div class="table-scroll">
+            <table class="grid" id="columns">
+              <thead><tr><th>Column</th><th>Example</th><th>Used as</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </details>
+    </section>
+  </main>
+
+  <p class="center muted small version">Version 9 · HTS classification · FDA product codes · packing-list weights</p>
+
+  <script src="vendor/exceljs.min.js"></script>
+  <script src="consolidate.js?v=9"></script>
+  <script src="classify.js?v=9"></script>
+  <script src="packinglist.js?v=9"></script>
+  <script src="fda.js?v=9"></script>
+  <script src="app.js?v=9"></script>
+</body>
+</html>
